@@ -115,6 +115,7 @@ def de_ess(audio: np.ndarray, sr: int, amount: float = 0.55) -> np.ndarray:
     if amount <= 0 or sr < 19000:
         return audio
     from scipy.signal import butter, sosfilt
+    from scipy.ndimage import uniform_filter1d
     low = 5200.0
     high = min(9500.0, sr * 0.46)
     if high <= low:
@@ -122,15 +123,11 @@ def de_ess(audio: np.ndarray, sr: int, amount: float = 0.55) -> np.ndarray:
     sos = butter(3, [low, high], btype="bandpass", fs=sr, output="sos")
     band = sosfilt(sos, audio, axis=1)
     frame = max(128, int(sr * 0.012))
-    padded = np.pad(band, ((0, 0), (frame, frame)))
-    kernel = np.ones(frame, dtype=np.float32) / frame
-    envelope = np.sqrt(np.maximum(1e-12, np.apply_along_axis(
-        lambda x: np.convolve(x * x, kernel, mode="valid")[::frame], 1, padded
-    )))
-    env = np.repeat(envelope, frame, axis=1)[:, :audio.shape[1]]
+    power = np.mean(band * band, axis=0)
+    env = np.sqrt(np.maximum(1e-12, uniform_filter1d(power, size=frame, mode="nearest")))
     threshold = 0.055
     reduction = np.clip((env - threshold) / max(threshold, 1e-6), 0, 0.72) * amount
-    return audio - band * reduction
+    return audio - band * reduction[None, :]
 
 
 SCALES = {
@@ -422,10 +419,11 @@ def mix(vocal: UploadFile = File(...), instrumental: UploadFile = File(...),
                              "stereo_width": 1.18})
         # Gentle vocal-presence ducking on the instrumental, not full-band pumping.
         from scipy.signal import butter, sosfilt
+        from scipy.ndimage import uniform_filter1d
         sos = butter(2, [1800, min(6500, sr * 0.45)], btype="bandpass", fs=sr, output="sos")
         vox_band = sosfilt(sos, vox, axis=1)
         envelope = np.sqrt(np.mean(vox_band * vox_band, axis=0) + 1e-9)
-        smooth = np.convolve(envelope, np.ones(2400, dtype=np.float32) / 2400, mode="same")
+        smooth = uniform_filter1d(envelope, size=min(2400, max(1, len(envelope))), mode="nearest")
         duck_db = np.clip((smooth - 0.012) * 35, 0, 2.2)
         beat *= (10 ** (-duck_db / 20))[None, :]
         beat = pedal_process(beat, sr, "clean", {"highpass_hz": 28, "compression": 0.7,
