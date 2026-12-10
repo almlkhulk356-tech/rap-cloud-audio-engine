@@ -375,6 +375,7 @@ def process(job_id: str, options: ProcessOptions | None = None,
 
 @app.post("/v1/mix")
 def mix(vocal: UploadFile = File(...), instrumental: UploadFile = File(...),
+        doubles: UploadFile | None = File(None), adlibs: UploadFile | None = File(None),
         preset: str = Form("chorus"), target_lufs: float = Form(-9.5),
         autotune: bool = Form(False), key: str = Form("C"), scale: str = Form("minor"),
         authorization: Annotated[str | None, Header()] = None):
@@ -385,8 +386,11 @@ def mix(vocal: UploadFile = File(...), instrumental: UploadFile = File(...),
     folder = WORKDIR / job_id
     folder.mkdir(parents=True, exist_ok=False)
     try:
-        files = []
-        for label, upload in (("vocal", vocal), ("instrumental", instrumental)):
+        decoded_files = {}
+        for label, upload in (("vocal", vocal), ("instrumental", instrumental),
+                              ("doubles", doubles), ("adlibs", adlibs)):
+            if upload is None:
+                continue
             suffix = Path(upload.filename or "").suffix.lower()
             if suffix not in ALLOWED:
                 raise HTTPException(415, f"Unsupported {label} format.")
@@ -401,9 +405,9 @@ def mix(vocal: UploadFile = File(...), instrumental: UploadFile = File(...),
             probe(source)
             decoded = folder / f"{label}.wav"
             decode_audio(source, decoded)
-            files.append(decoded)
-        vox, sr = load_audio(files[0])
-        beat, _ = load_audio(files[1])
+            decoded_files[label] = decoded
+        vox, sr = load_audio(decoded_files["vocal"])
+        beat, _ = load_audio(decoded_files["instrumental"])
         if vox.shape[0] == 1:
             vox = np.repeat(vox, 2, axis=0)
         if beat.shape[0] == 1:
@@ -429,12 +433,32 @@ def mix(vocal: UploadFile = File(...), instrumental: UploadFile = File(...),
         beat = pedal_process(beat, sr, "clean", {"highpass_hz": 28, "compression": 0.7,
                               "reverb": 0, "delay": 0, "de_ess": 0})
         mixed = beat * 0.82 + vox * 0.92
+        stem_reports = {}
+        for label, layer_preset, gain in (("doubles", "chorus", 0.62), ("adlibs", "adlib", 0.72)):
+            if label not in decoded_files:
+                continue
+            layer, _ = load_audio(decoded_files[label])
+            if layer.shape[0] == 1:
+                layer = np.repeat(layer, 2, axis=0)
+            layer = np.pad(layer, ((0, 0), (0, max(0, length - layer.shape[1]))))[:, :length]
+            layer = pedal_process(layer, sr, layer_preset, {
+                "compression": 1.0, "de_ess": 0.6,
+                "reverb": 0.2 if label == "doubles" else 0.28,
+                "delay": 0.1 if label == "adlibs" else 0.04,
+                "stereo_width": 1.3,
+            })
+            mixed += layer * gain
+            stem_reports[label] = audio_metrics(layer, sr)
+            write_outputs(folder, layer, sr, f"{label}-stem")
         mixed, mastering = loudness_master(mixed, sr, target_lufs, -1.0)
         links = write_outputs(folder, mixed, sr, "full-mix")
+        links["vocal_stem"] = write_outputs(folder, vox, sr, "vocal-stem")
+        links["instrumental_stem"] = write_outputs(folder, beat, sr, "instrumental-stem")
         result = {"job_id": job_id, "status": "mixed", "preset": preset,
                   "autotune": autotune, "sample_rate": sr,
                   "vocal_metrics": audio_metrics(vox, sr),
                   "instrumental_metrics": audio_metrics(beat, sr),
+                  "optional_stems": stem_reports,
                   "mix_metrics": audio_metrics(mixed, sr),
                   "mastering": mastering, "downloads": links}
         (folder / "mix.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -449,7 +473,9 @@ def download(job_id: str, format: str = "wav", file: str = "processed",
              authorization: Annotated[str | None, Header()] = None):
     authorize(authorization)
     folder = safe_job(job_id)
-    if format not in {"wav", "flac"} or file not in {"processed", "full-mix"}:
+    if format not in {"wav", "flac"} or file not in {
+        "processed", "full-mix", "vocal-stem", "instrumental-stem", "doubles-stem", "adlibs-stem"
+    }:
         raise HTTPException(400, "Invalid download selection.")
     path = folder / f"{file}.{format}"
     if not path.is_file():
