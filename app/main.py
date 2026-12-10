@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 import numpy as np
 import soundfile as sf
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 WORKDIR = Path(os.getenv("AUDIO_WORKDIR", "/data/audio"))
@@ -309,6 +309,90 @@ class ProcessOptions(BaseModel):
     stereo_width: float = Field(default=1.12, ge=0.5, le=1.5)
 
 
+@app.get("/studio", response_class=HTMLResponse)
+def studio():
+    return HTMLResponse("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rap Cloud Studio</title><style>
+:root{color-scheme:dark;font-family:Inter,system-ui,sans-serif;background:#0b0d12;color:#f2f4f8}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0%,#20243b 0,#0b0d12 45%);min-height:100vh}
+main{max-width:820px;margin:0 auto;padding:28px 16px 60px}.brand{font-size:12px;letter-spacing:3px;color:#9ba6c7}
+h1{font-size:clamp(28px,6vw,46px);margin:8px 0}.sub{color:#aab1c3;line-height:1.5}
+.panel{background:#141823;border:1px solid #2a3142;border-radius:18px;padding:20px;margin-top:18px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+label{display:block;font-size:13px;color:#c5ccdc;margin-bottom:7px}
+input,select{width:100%;padding:12px;border:1px solid #394258;border-radius:10px;background:#0c111b;color:#fff}
+input[type=file]{font-size:12px;padding:10px}input[type=checkbox]{width:auto;accent-color:#a7b7ff}
+.check{display:flex;gap:9px;align-items:center;margin-top:12px;color:#d7dced}
+button{border:0;border-radius:12px;padding:14px 18px;background:#c9d3ff;color:#11182a;font-weight:800;width:100%;margin-top:18px}
+button:disabled{opacity:.5}small{color:#9da7bc}.result{white-space:pre-wrap;overflow-wrap:anywhere;color:#dce4ff}
+.links{display:flex;flex-wrap:wrap;gap:9px}.links button{width:auto;margin:6px 0;background:#252f49;color:#eaf0ff}
+#status{margin-top:14px;color:#cbd5f5}.warn{font-size:12px;color:#f2c98b;margin-top:12px}
+@media(max-width:600px){.grid{grid-template-columns:1fr}.panel{padding:16px}}
+</style></head><body><main>
+<div class="brand">RAP CLOUD AUDIO ENGINE</div><h1>Rap Studio</h1>
+<p class="sub">Upload your dry vocal and beat, choose a vocal chain, and export WAV / FLAC stems. Your API key stays in this page's memory and is not saved.</p>
+<section class="panel">
+<div class="grid">
+<div><label>Private API token</label><input id="token" type="password" autocomplete="off" placeholder="Paste your Railway API_TOKEN"></div>
+<div><label>Workflow</label><select id="mode"><option value="mix">Full song mix (vocal + beat)</option><option value="vocal">Process one vocal track</option></select></div>
+<div><label>Lead vocal file</label><input id="vocal" type="file" accept="audio/*"></div>
+<div id="beatWrap"><label>Instrumental / beat</label><input id="beat" type="file" accept="audio/*"></div>
+<div><label>Doubles (optional)</label><input id="doubles" type="file" accept="audio/*"></div>
+<div><label>Ad-libs (optional)</label><input id="adlibs" type="file" accept="audio/*"></div>
+<div><label>Vocal preset</label><select id="preset"><option value="verse">Verse — tight / upfront</option><option value="chorus" selected>Chorus — wide / layered</option><option value="adlib">Ad-libs — space / delay</option><option value="master">Master only</option><option value="clean">Clean</option></select></div>
+<div><label>Target loudness (LUFS)</label><select id="lufs"><option value="-9.5" selected>-9.5 LUFS — rap loud</option><option value="-10.5">-10.5 LUFS</option><option value="-12">-12 LUFS — more headroom</option><option value="-14">-14 LUFS — streaming reference</option></select></div>
+<div><label>Musical key</label><select id="key"><option>C</option><option>C#</option><option>D</option><option>Eb</option><option>E</option><option>F</option><option>F#</option><option>G</option><option>Ab</option><option>A</option><option>Bb</option><option>B</option></select></div>
+<div><label>Scale</label><select id="scale"><option value="minor" selected>Minor</option><option value="major">Major</option><option value="harmonic_minor">Harmonic minor</option><option value="pentatonic_minor">Minor pentatonic</option><option value="chromatic">Chromatic</option></select></div>
+</div>
+<label class="check"><input id="tune" type="checkbox"> Enable automatic pitch correction</label>
+<p class="warn">For best results use a clean, dry lead vocal and a separate instrumental. This pitch correction is a scale-snap effect, not Antares Auto-Tune.</p>
+<button id="run">ENGINEER MY TRACK</button><div id="status"></div>
+</section>
+<section class="panel" id="output" hidden><h2>Session report</h2><div class="result" id="report"></div><h3>Downloads</h3><div class="links" id="links"></div></section>
+</main><script>
+const $=id=>document.getElementById(id), mode=$('mode');
+mode.addEventListener('change',()=>{$('beatWrap').style.display=mode.value==='mix'?'block':'none';});
+$('run').addEventListener('click',async()=>{
+ const token=$('token').value.trim(), vocal=$('vocal').files[0], beat=$('beat').files[0];
+ if(!token||!vocal){$('status').textContent='Enter the API token and choose a lead vocal.';return;}
+ if(mode.value==='mix'&&!beat){$('status').textContent='Choose the instrumental file for a full mix.';return;}
+ const btn=$('run');btn.disabled=true;$('status').textContent='Uploading and processing… please keep this page open.';
+ $('output').hidden=true;$('links').innerHTML='';
+ const headers={Authorization:'Bearer '+token};
+ try{
+  let result;
+  if(mode.value==='mix'){
+   const fd=new FormData();fd.append('vocal',vocal);fd.append('instrumental',beat);
+   if($('doubles').files[0])fd.append('doubles',$('doubles').files[0]);
+   if($('adlibs').files[0])fd.append('adlibs',$('adlibs').files[0]);
+   fd.append('preset',$('preset').value==='master'?'chorus':$('preset').value);
+   fd.append('target_lufs',$('lufs').value);fd.append('autotune',$('tune').checked?'true':'false');
+   fd.append('key',$('key').value);fd.append('scale',$('scale').value);
+   const res=await fetch('/v1/mix',{method:'POST',headers,body:fd});
+   result=await res.json();if(!res.ok)throw new Error(result.detail||'Mix failed');
+  }else{
+   const fd=new FormData();fd.append('file',vocal);
+   const a=await fetch('/v1/analyze',{method:'POST',headers,body:fd});
+   const analysis=await a.json();if(!a.ok)throw new Error(analysis.detail||'Upload / analysis failed');
+   const opts={preset:$('preset').value,autotune:$('tune').checked,key:$('key').value,scale:$('scale').value,target_lufs:Number($('lufs').value)};
+   const b=await fetch('/v1/process/'+analysis.job_id,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(opts)});
+   result=await b.json();if(!b.ok)throw new Error(result.detail||'Processing failed');
+   result.source_analysis=analysis.analysis;
+  }
+  $('report').textContent=JSON.stringify(result,null,2);
+  const add=(name,obj)=>{if(!obj)return;for(const fmt of ['wav','flac'])if(obj[fmt]){
+   const b=document.createElement('button');b.textContent='Download '+name+' '+fmt.toUpperCase();
+   b.onclick=async()=>{b.disabled=true;try{const r=await fetch(obj[fmt],{headers});if(!r.ok)throw new Error('Download failed');const blob=await r.blob();const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name.replaceAll(' ','-')+'.'+fmt;a.click();URL.revokeObjectURL(u);}catch(e){alert(e.message)}finally{b.disabled=false}};
+   $('links').appendChild(b);
+  }};
+  if(result.downloads){for(const [name,obj] of Object.entries(result.downloads))add(name.replaceAll('_',' '),typeof obj==='string'?null:obj);}
+  $('output').hidden=false;$('status').textContent='Processing finished. Check the report and download your files.';
+ }catch(e){$('status').textContent='Error: '+e.message;}finally{btn.disabled=false;}
+});
+</script></body></html>""")
+ 
+ 
 @app.get("/")
 def root():
     return {"service": "Rap Cloud Audio Engine", "version": app.version,
