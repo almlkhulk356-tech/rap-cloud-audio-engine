@@ -5,6 +5,7 @@ import math
 import os
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from typing import Annotated, Literal
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 WORKDIR = Path(os.getenv("AUDIO_WORKDIR", "/data/audio"))
 MAX_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", "262144000"))
 MAX_SECONDS = int(os.getenv("MAX_AUDIO_SECONDS", "900"))
+JOB_RETENTION_SECONDS = int(os.getenv("JOB_RETENTION_SECONDS", "604800"))
 API_TOKEN = os.getenv("API_TOKEN", "")
 SAMPLE_RATE = 48000
 ALLOWED = {".wav", ".flac", ".aiff", ".aif", ".mp3", ".m4a", ".ogg"}
@@ -28,6 +30,16 @@ app = FastAPI(
     version="0.2.0",
     description="Cloud rap vocal processing, pitch correction, mixing and mastering API.",
 )
+
+
+def cleanup_old_jobs() -> None:
+    cutoff = time.time() - JOB_RETENTION_SECONDS
+    for item in WORKDIR.iterdir():
+        try:
+            if item.is_dir() and item.stat().st_mtime < cutoff:
+                shutil.rmtree(item, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def authorize(token: str | None) -> None:
@@ -319,6 +331,7 @@ def analyze(file: UploadFile = File(...),
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED:
         raise HTTPException(415, f"Supported formats: {', '.join(sorted(ALLOWED))}")
+    cleanup_old_jobs()
     job_id = uuid.uuid4().hex
     folder = WORKDIR / job_id
     folder.mkdir(parents=True, exist_ok=False)
