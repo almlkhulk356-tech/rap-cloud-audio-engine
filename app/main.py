@@ -381,12 +381,11 @@ $('run').addEventListener('click',async()=>{
    result.source_analysis=analysis.analysis;
   }
   $('report').textContent=JSON.stringify(result,null,2);
-  const add=(name,obj)=>{if(!obj)return;for(const fmt of ['wav','flac'])if(obj[fmt]){
-   const b=document.createElement('button');b.textContent='Download '+name+' '+fmt.toUpperCase();
-   b.onclick=async()=>{b.disabled=true;try{const r=await fetch(obj[fmt],{headers});if(!r.ok)throw new Error('Download failed');const blob=await r.blob();const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name.replaceAll(' ','-')+'.'+fmt;a.click();URL.revokeObjectURL(u);}catch(e){alert(e.message)}finally{b.disabled=false}};
-   $('links').appendChild(b);
-  }};
-  if(result.downloads){for(const [name,obj] of Object.entries(result.downloads))add(name.replaceAll('_',' '),typeof obj==='string'?null:obj);}
+  const addOne=(name,fmt,url)=>{const b=document.createElement('button');b.textContent='Download '+name+' '+fmt.toUpperCase();
+   b.onclick=async()=>{b.disabled=true;try{const r=await fetch(url,{headers});if(!r.ok)throw new Error('Download failed');const blob=await r.blob();const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name.replaceAll(' ','-')+'.'+fmt;a.click();URL.revokeObjectURL(u);}catch(e){alert(e.message)}finally{b.disabled=false}};
+   $('links').appendChild(b);};
+  const add=(name,obj)=>{if(typeof obj==='string'){addOne(name,name,obj);return;}if(!obj)return;for(const fmt of ['wav','flac'])if(obj[fmt])addOne(name,fmt,obj[fmt]);};
+  if(result.downloads){for(const [name,obj] of Object.entries(result.downloads))add(name.replaceAll('_',' '),obj);}
   $('output').hidden=false;$('status').textContent='Processing finished. Check the report and download your files.';
  }catch(e){$('status').textContent='Error: '+e.message;}finally{btn.disabled=false;}
 });
